@@ -1,0 +1,441 @@
+---
+title: "BMT Final Project"
+author: "Griffen Allen, Dimitra Fellman, Breanna Brown"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(survival)
+library(survminer)
+library(survMisc)
+library(ggplot2)
+library(dplyr)
+library(flexsurv)
+library(gtsummary)
+library(gt)
+library(janitor)
+library(flextable)
+library(webshot)
+library(aftgee)
+library(cards)
+
+
+#Ensure your working directory is set to the folder containing these files
+bmt <- read.csv("bmt.csv")
+
+set.seed(2)
+
+```
+
+
+```{r question 1}
+s.bmt <- Surv(time = bmt$tdfs, 
+                    event = bmt$deltadfs, 
+                    type = 'right')
+
+bmt_fit <- survfit(s.bmt ~ 1,
+                   data = bmt, 
+                   conf.type = "log-log")
+
+ggsurvplot(bmt_fit, 
+           data = bmt, 
+           ggtheme = theme_minimal(),
+           conf.int = T,
+           risk.table = T,
+           title = "Kaplan-Meier Survival Curve for Acute Leukemia Patients after BMT", 
+           xlab = "Time", ylab = "Diseae Free Survival Probability")
+
+summary(bmt_fit)
+
+quantile(bmt_fit, prob = 0.5)
+print(bmt_fit, print.rmean=TRUE)
+
+
+```
+_____________
+
+```{r question 2, FAB groups}
+#making some factors
+bmt$disgroup <- factor(bmt$disgroup, levels = c(1, 2, 3),
+                         labels = c("ALL", "Low Risk AML", "High Risk AML"))
+
+#table(bmt$disgroup)
+
+bmt$hospital <- factor(bmt$hospital, levels = c(1, 2, 3, 4),
+                         labels = c("Ohio State", "Alfred", "St. Vincent",
+                                    "Hahnemann"))
+
+#table(bmt$hospital, bmt$hospital_f)
+
+bmt$fab <- factor(bmt$fab, levels = c(0, 1),
+                    labels = c("FAB Grade 1-3", "FAB Grade 4-5"))
+
+
+bmt |> 
+  select(disgroup, age, male, cmv, 
+         donorage, donormale, donorcmv, 
+         waittime, mtx, hospital) |> 
+  tbl_summary(
+    by = disgroup,
+    label = list(
+      age ~ "Recipient Age (Years)",
+      male ~ "Male Sex",
+      cmv ~ "CMV Positive Recipient",
+      donorage ~ "Donor Age (Years)",
+      donormale ~ "Male Donor",
+      donorcmv ~ "CMV Positive Donor",
+      waittime ~ "Time from Diagnosis to BMT",
+      hospital ~ "Treatment Site",
+      mtx ~ "Prophylactic Methotrexate Usage"
+    ),
+    statistic = list(all_continuous() ~ "{mean} ({sd})")
+  ) |> 
+  gtsummary::as_flex_table()
+
+
+bmt |> select(fab, age, male, cmv, 
+              donorage, donormale, donorcmv, 
+              waittime, mtx, hospital) |> 
+  tbl_summary(by = fab, 
+              label = list(
+                age ~ "Recipient Age (Years)",
+                male ~ "Male Sex",
+                cmv ~ "CMV Positive Recepient",
+                donorage ~ "Donor Age (Years)",
+                donormale ~ "Male Donor",
+                donorcmv ~ "CMV Positive Donor",
+                waittime ~ "Time from Diagnosis to BMT",
+                hospital ~ "Treatment Site",
+                mtx ~ "Prophylactic Methotrexate Usage"
+              )) |> 
+gtsummary::as_flex_table()
+
+hist(bmt$age)
+hist(bmt$donorage)
+hist(bmt$waittime)
+
+```
+
+```{r, question 3}
+#Adjusted Model 
+Q3_coxmodel <- coxph(s.bmt ~ disgroup+age+male+cmv+donorage+donormale+donorcmv+waittime+fab+hospital, data = bmt)
+
+#Adjusted Model with different baselines for categorical variables
+fit_and_save_relevel_models <- function(data, var, formula, envir = .GlobalEnv) {
+  lvls <- levels(data[[var]])
+  refs <- lvls[-length(lvls)]  #remove last level as all pairs obtained n-1
+
+  for (ref in refs) { #Run cox model in loop for n-1 levels
+    bmt <- data
+    bmt[[var]] <- relevel(bmt[[var]], ref = ref) #set reference
+    model_name <- paste0(var, "_ref_", ref)
+    assign(
+      model_name,
+      coxph(formula, data = bmt),
+      envir = envir
+    )
+  }
+}
+base_formula <- s.bmt ~ disgroup + age + male + cmv + donorage + donormale + donorcmv + waittime + fab + hospital
+
+fit_and_save_relevel_models(bmt, "disgroup", base_formula)
+fit_and_save_relevel_models(bmt, "hospital", base_formula)
+
+#Adjusted Models for Anova nested testing 
+Q3_coxmodel_nodisgrp <- coxph(s.bmt ~ age+male+cmv+donorage+donormale+donorcmv+waittime+fab+hospital, data = bmt) 
+Q3_coxmodel_nohosp <- coxph(s.bmt ~ disgroup+age+male+cmv+donorage+donormale+donorcmv+waittime+fab, data = bmt)
+
+anova_disgrp <- anova(Q3_coxmodel, Q3_coxmodel_nodisgrp) 
+anova_hospital <- anova(Q3_coxmodel, Q3_coxmodel_nohosp)
+
+p_disgrp_anova   <- as.numeric(anova_disgrp[2, "Pr(>|Chi|)"])
+p_hospital_anova <- as.numeric(anova_hospital[2, "Pr(>|Chi|)"])
+
+# Check PH assumption ------------------------
+cox.zph(Q3_coxmodel, terms = FALSE)
+
+#Full model -------------
+
+q3_table <- tbl_regression(
+  Q3_coxmodel, 
+  exponentiate = TRUE,
+  label = list(
+    age ~ "Recipient Age (Years)",
+    male ~ "Male Recipient",
+    cmv ~ "CMV Positive Recipient",
+    fab ~ "FAB Classification",
+    donorage ~ "Donor Age (Years)", 
+    donormale ~ "Male Donor", 
+    donorcmv ~ "CMV Positive Donor",
+    waittime ~ "Time from Diagnosis to BMT",
+    disgroup ~ "Leukemia Type",
+    hospital ~ "Treatment Site"
+  )
+) 
+
+
+q3_table <- q3_table %>%
+  modify_table_body(
+    ~ .x %>%
+      mutate(
+        p.value = case_when(
+          variable == "disgroup" & row_type == "label" ~ p_disgrp_anova,
+          variable == "hospital" & row_type == "label" ~ p_hospital_anova,
+          TRUE ~ p.value  
+        )
+      )
+  )
+
+q3_table <- q3_table %>%
+  modify_footnote(
+    p.value ~ "Wald test p-values are presented. For hospital and disease group overall, p-values are from ANOVA test of nested models"
+  )
+
+
+q3_flextable <- as_flex_table(q3_table)
+print(q3_flextable)
+
+save_as_image(q3_flextable, path = "q3_table.png")
+
+```
+
+```{r, question 4}
+#2x2 collinearity tables ---------
+bmt %>%
+  tabyl(deltar, deltaa) %>%
+  gt(
+    rowname_col = "deltar" 
+  ) %>%
+  tab_spanner(          
+    columns = 2:3,
+    label = "aGVHD occurrence"
+  ) %>%
+  tab_stubhead(         
+    label = "Relapse occurrence" 
+  ) %>%
+  tab_header(           
+    title = "Relapse according to aGVHD occurrence"
+  )
+
+#likely to have low statistical power when looking at relapse risk
+
+bmt |> 
+  tabyl(deltadfs, deltaa) |> 
+  gt(
+    rowname_col = "deltadfs" 
+  ) |> 
+  tab_spanner(          
+    columns = 2:3,
+    label = "aGVHD occurrence"
+  ) |> 
+  tab_stubhead(         
+    label = "Death or Relapse" 
+  ) |> 
+  tab_header(           
+    title = " Death or relapse according to aGVHD occurrence"
+  )
+
+
+#Question 4 model w/ time-varying covariate -----------
+
+#disease-free survival
+aGVHD.tvc_dfs <- tmerge(data1 = bmt, data2 = bmt, id = id, death = event(tdfs, deltadfs), postaGVHD = tdc(ta))
+
+s.aGVHD.tvc_dfs <- with(aGVHD.tvc_dfs, Surv(tstart, tstop, death))
+coxph(s.aGVHD.tvc_dfs ~ postaGVHD, data = aGVHD.tvc_dfs)
+
+#relapse risk
+aGVHD.tvc_re <- tmerge(data1 = bmt, data2 = bmt, id = id, death = event(tdfs, deltar), postaGVHD = tdc(ta))
+
+s.aGVHD.tvc_re <- with(aGVHD.tvc_re, Surv(tstart, tstop, death))
+coxph(s.aGVHD.tvc_re ~ postaGVHD, data = aGVHD.tvc_re)
+
+```
+
+```{r, question 5}
+
+bmt_gvhd <- bmt %>%
+            filter(deltaa != 0)
+aGVHD_surv <- with(bmt_gvhd, Surv(tdfs - ta, deltadfs)) #must change our interpretation so from dfs from time of onset of aGVHD
+
+bmt_gvhd$hospital <- as.factor(bmt_gvhd$hospital)
+levels(bmt_gvhd$hospital) <- c("Ohio State University", "Alfred", "St. Vincent", "Hahnemann")
+bmt_gvhd$fab <- as.factor(bmt_gvhd$fab)
+levels(bmt_gvhd$fab) <- c("FAB Grade 1-3", "FAB Grade 4-5")
+bmt_gvhd$disgroup <- as.factor(bmt_gvhd$disgroup)
+levels(bmt_gvhd$disgroup) <- c("ALL", "Low Risk AML", "High Risk AML")
+
+table(bmt_gvhd$disgroup, bmt_gvhd$deltadfs)
+
+
+cox_aGVHD <- coxph(aGVHD_surv ~ disgroup + age + male + cmv + waittime + fab + donorage + donormale + donorcmv + hospital, data = bmt_gvhd)
+
+#testing proportional hazards assumptions
+ph_test <- cox.zph(cox_aGVHD, terms = FALSE)
+    print(ph_test)
+#    plot(ph_test)
+
+#specifically testing waittime violation 
+fit <- coxph(aGVHD_surv ~ waittime, data = bmt_gvhd)
+plot(cox.zph(fit)[1])
+#waittime seems to be higher right after diagnosis of aGVHD -> time-varying?
+    
+    
+t= (bmt_gvhd$tdfs-bmt_gvhd$ta)
+
+cox_aGVHD <- coxph(aGVHD_surv ~ age + male + cmv + fab + donorage + donormale + donorcmv + waittime + disgroup + hospital, 
+      data = bmt_gvhd)
+
+
+aGVHD_sum <- summary(cox_aGVHD)
+
+coef_table3 <- aGVHD_sum$conf.int
+
+p_values <- aGVHD_sum$coefficients[, "Pr(>|z|)"]
+
+coef_table3 <- cbind(coef_table3, p_value = p_values)
+coef_table3 <- round(coef_table3, 5)
+
+#there’s no evidence that the effect of waittime changes over time in this model
+
+
+tvc_cph_table <- tbl_regression(cox_aGVHD, exponentiate = TRUE,
+               label = list(
+                age ~ "Recipient Age (Years)",
+                male ~ "Male Recipient",
+                cmv ~ "CMV Positive Recipient",
+                fab ~ "FAB Classification",
+                donorage ~ "Donor Age (Years)", 
+                donormale ~ "Male Donor", 
+                donorcmv ~ "CMV Positive Donor",
+                waittime ~ "Time from Diagnosis to BMT",
+                disgroup ~ "Leukemia Type",
+                hospital ~ "Treatment Site")) |> 
+                 as_flex_table()
+
+tvc_cph_table
+    save_as_image(tvc_cph_table, path = "q5_table.png")
+
+
+
+#throwing out disgroup and treatment site estimates as they blow up which seems likely due to very few events in disgroup2/3 - sparse + unbalanced
+#need to note that all other estimates may be imprecise due to the low sample size in the subset
+
+
+#looking at overall association of disgroup w/ outcome
+cox_aGVHD_reduced1 <- coxph(aGVHD_surv ~ age + male + cmv + donorage + donormale + donorcmv + waittime + fab + hospital, data = bmt_gvhd)
+anova(cox_aGVHD_reduced1, cox_aGVHD, test = "LRT")
+#null: disgroup has no association with survival after adjusting for covariates.
+#alt: At least one level of disgroup differs in hazard
+#do reject null
+
+#looking at overall association of hospital w/ outcome 
+cox_aGVHD_reduced2 <- coxph(aGVHD_surv ~ age + male + cmv + donorage + donormale + donorcmv + waittime + disgroup + fab, data = bmt_gvhd)
+anova(cox_aGVHD_reduced2, cox_aGVHD, test = "LRT")
+#reject null, at least one level of hospital differs in hazards
+
+```
+
+```{r, question 6}
+#survival object
+bmt <- read.csv("bmt.csv")
+bmt$disgroup <- as.factor(bmt$disgroup)
+bmt$male <- as.factor(bmt$male)
+bmt$cmv <- as.factor(bmt$cmv)
+bmt$donormale <- as.factor(bmt$donormale)
+bmt$donorcmv <- as.factor(bmt$donorcmv)
+bmt$fab <- as.factor(bmt$fab)
+bmt$hospital <- as.factor(bmt$hospital)
+bmt$mtx <- as.factor(bmt$mtx)
+s.aGVHD <- Surv(time = bmt$ta, event = bmt$deltaa, type = 'right')
+
+#Overall Model
+Q6_coxmodel <- coxph(s.aGVHD ~ disgroup+age+male+cmv+donorage+donormale+donorcmv+waittime+fab+mtx, data = bmt)
+
+#Adjusted Models for Anova nested testing 
+Q6_coxmodel_nodisgrp <- coxph(s.aGVHD ~ age+male+cmv+donorage+donormale+donorcmv+waittime+fab+hospital, data = bmt) 
+
+anova_disgrp <- anova(Q6_coxmodel, Q6_coxmodel_nodisgrp) 
+
+cox.zph(Q6_coxmodel)
+plot(cox.zph(Q6_coxmodel), var = "waittime")
+abline(h = 0, lty = 2)
+#Looks like waittime is the only variable that violates PH, however, it doesn't look too bad since it is influenced by small number of observations at then end
+#Since it is continuous issues with stratifying, and fit as time varying coefficent is complicated, so best to just acknowledge and state why we are not concerned
+
+summary(Q6_coxmodel)
+anova_disgrp
+
+#Survival Plots -----------
+
+nomtx <- data.frame(
+  disgroup  = factor(levels(bmt$disgroup)[1], levels = levels(bmt$disgroup)),
+  age       = mean(bmt$age, na.rm = TRUE),
+  male      = factor(levels(bmt$male)[1], levels = levels(bmt$male)),
+  cmv       = factor(levels(bmt$cmv)[1], levels = levels(bmt$cmv)),
+  donorage  = mean(bmt$donorage, na.rm = TRUE),
+  donormale = factor(levels(bmt$donormale)[1], levels = levels(bmt$donormale)),
+  donorcmv  = factor(levels(bmt$donorcmv)[1], levels = levels(bmt$donorcmv)),
+  waittime  = mean(bmt$waittime, na.rm = TRUE),
+  fab       = factor(levels(bmt$fab)[1], levels = levels(bmt$fab)),
+  mtx       = factor("0", levels = levels(bmt$mtx))
+)
+
+mtx <- nomtx
+mtx$mtx <- factor("1", levels = levels(bmt$mtx))
+
+
+s_nomtx <- survfit(Q6_coxmodel, newdata = nomtx,conf.type = "log-log")
+s_mtx   <- survfit(Q6_coxmodel, newdata = mtx,conf.type = "log-log")
+
+plot(s_nomtx, col = 4, lwd = 1.5, xlim = c(0, 150), ylim = c(0.3, 1.0))
+lines(s_mtx, col = 2, lwd = 1.5)
+legend(
+  "bottomleft",
+  legend = c("no prophylactic use of methotrexate", "prophylactic use of methotrexate "),
+  col    = c(4, 2),
+  lty    = 1,
+  lwd    = 2,
+  bty    = "n",
+  cex    = 0.8
+)
+
+plot(s_nomtx, col = 4, lwd = 1.5)
+lines(s_mtx, col = 2, lwd = 1.5)
+legend(
+  "bottomleft",
+  legend = c("no prophylactic use of methotrexate", "prophylactic use of methotrexate "),
+  col    = c(4, 2),
+  lty    = 1,
+  lwd    = 2,
+  bty    = "n",
+  cex    = 0.8
+)
+
+```
+
+
+```{r question 7}
+bmt.tvc = tmerge(data1 = bmt,
+                 data2 = bmt,
+                 id = id,
+                 relapse = event(tdfs, deltadfs),
+                 recovered = tdc(tp))
+
+s.bmt.tvc <- Surv(bmt.tvc$tstart, bmt.tvc$tstop, bmt.tvc$relapse)
+
+tvc_cph <- coxph(s.bmt.tvc ~ deltap, data = bmt.tvc)
+
+tbl_regression(tvc_cph, exponentiate = TRUE) #single model
+
+```
+
+\newpage
+
+## Appendix: R codes
+
+```{r ref.label=knitr::all_labels(), echo=TRUE, eval=FALSE}
+```
+
